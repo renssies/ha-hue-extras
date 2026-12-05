@@ -11,7 +11,7 @@ lights' capabilities.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohue.v2 import HueBridgeV2
 from aiohue.v2.models.resource import ResourceTypes
@@ -28,6 +28,7 @@ from .const import LOGGER
 
 if TYPE_CHECKING:
     from aiohue.v2.models.grouped_light import GroupedLight
+    from aiohue.v2.models.light import Light
     from homeassistant.components.hue.bridge import HueBridge
 
 
@@ -73,6 +74,25 @@ async def async_setup_entry(
     entry.async_on_unload(async_at_started(hass, _add_entities))
 
 
+class _AllLightsController:
+    """Grouped-light controller proxy whose members are all bridge lights.
+
+    Everything except ``get_lights`` (set_state, set_flash, subscribe, ...) is
+    delegated to the real grouped_light controller.
+    """
+
+    def __init__(self, controller: Any, api: HueBridgeV2) -> None:
+        self._controller = controller
+        self._api = api
+
+    def get_lights(self, id: str) -> list[Light]:  # noqa: A002, ARG002
+        """Return every light on the bridge (the bridge_home members)."""
+        return list(self._api.lights)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._controller, name)
+
+
 class HueAllLightsLight(GroupedHueLight):
     """Full grouped light controlling every light on a Hue bridge."""
 
@@ -94,6 +114,13 @@ class HueAllLightsLight(GroupedHueLight):
             type=SimpleNamespace(value=ResourceTypes.BRIDGE_HOME.value),
         )
         super().__init__(bridge, resource, group)
+        # GroupedHueLight finds its members with controller.get_lights(), which
+        # aiohue only resolves for rooms/zones (it returns [] for bridge_home).
+        # Swap in a controller whose get_lights() returns every bridge light and
+        # recompute, so brightness/color/color temp and the member attributes
+        # come from all lights.
+        self.controller = _AllLightsController(self.controller, api)
+        self._update_values()
 
         bridge_id = api.config.bridge_id
         # Keep a stable unique id and attach to the Hue bridge device, so the
